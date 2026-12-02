@@ -9,14 +9,21 @@ import "./BuyActionWindow.css";
 
 const BuyActionWindow = ({ uid }) => {
   const [stockQuantity, setStockQuantity] = useState(1);
-  const [stockPrice, setStockPrice] = useState(0.0); 
+  const [stockPrice, setStockPrice] = useState(0.0);
 
-  const handleBuyClick = () => {
-    axios.post("http://localhost:3002/newOrder", { 
+  const handleBuyClick = async(e) => {
+
+    e.preventDefault();
+
+    const orderData = {
       name: uid,
-      qty: stockQuantity,
-      price: stockPrice,
+      qty: Number(stockQuantity),
+      price: Number(stockPrice),
       mode: "BUY",
+    };
+
+    axios.post("http://localhost:8080/newOrder", orderData, {
+      withCredentials: true,
     });
 
     GeneralContext.closeBuyWindow();

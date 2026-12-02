@@ -5,6 +5,8 @@ const mongoose = require("mongoose");
 const bodyParser = require("body-parser");
 const cors = require("cors");
 const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const cookieParser = require("cookie-parser");
 
 const { HoldingsModel } = require("./model/HoldingsModel");
 
@@ -12,13 +14,20 @@ const { PositionsModel } = require("./model/PositionsModel");
 const { OrdersModel } = require("./model/OrdersModel");
 const { userModel } = require("./model/userModel.js");
 
-const PORT = process.env.PORT || 3002;
+const PORT = process.env.PORT;
 const uri = process.env.MONGO_URL;
 
 const app = express();
 
-app.use(cors());
+app.use(
+  cors({
+    origin: ["http://localhost:3000", "http://localhost:3001"],
+    credentials: true,
+  }),
+);
+
 app.use(bodyParser.json());
+app.use(cookieParser());
 
 // app.get("/addHoldings", async (req, res) => {
 //   let tempHoldings = [
@@ -189,40 +198,109 @@ app.use(bodyParser.json());
 //   res.send("Done!");
 // });
 
-app.get("/allHoldings", async (req, res) => {
-  let allHoldings = await HoldingsModel.find({});
-  res.json(allHoldings);
-});
+const createToken = (userId) => {
+  return jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: "7d" });
+};
 
-app.get("/allPositions", async (req, res) => {
-  let allPositions = await PositionsModel.find({});
-  res.json(allPositions);
-});
+const setAuthCookie = (res, userId) => {
+  const token = createToken(userId);
 
-app.post("/newOrder", async (req, res) => {
-  let newOrder = new OrdersModel({
-    name: req.body.name,
-    qty: req.body.qty,
-    price: req.body.price,
-    mode: req.body.mode,
+  res.cookie("token", token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
   });
+};
 
-  newOrder.save();
+const authenticateUser = (req, res, next) => {
+  try {
+    const token = req.cookies.token;
 
-  res.send("Order saved!");
+    if (!token) {
+      return res.status(401).json({
+        message: "Please login first."
+      });
+    }
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    req.userId = decoded.userId;
+
+    next();
+
+  } catch (error) {
+    return res.status(401).json({
+      message: "Invalid or expired session."
+    });
+  }
+};
+
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    // Validate input
+    if (!email?.trim() || !password) {
+      return res.status(400).json({
+        message: "Email and password are required.",
+      });
+    }
+
+    // Find user in MongoDB
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const user = await userModel.findOne({
+      email: normalizedEmail,
+    });
+
+    if (!user) {
+      return res.status(401).json({
+        message: "Invalid email or password.",
+      });
+    }
+
+    // Compare entered password with hashed password
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+
+    if (!isPasswordValid) {
+      return res.status(401).json({
+        message: "Invalid email or password.",
+      });
+    }
+    // Password is valid
+    setAuthCookie(res, user._id);
+
+    // Login successful
+    return res.status(200).json({
+      message: "Login successful!",
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+      },
+    });
+  } catch (error) {
+    console.error("Login error:", error);
+
+    return res.status(500).json({
+      message: "Unable to login. Please try again.",
+    });
+  }
 });
 
 app.post("/api/auth/signup", async (req, res) => {
-  try{
+  try {
     const { name, email, password } = req.body;
 
-    if(!name?.trim() || !email?.trim() || !password){
+    if (!name?.trim() || !email?.trim() || !password) {
       return res.status(400).json({
         message: "Name, email, and password are reuired.",
       });
     }
 
-    if(password.length < 8){
+    if (password.length < 8) {
       return res.status(400).json({
         message: "password must be at least 8 characters.",
       });
@@ -232,7 +310,7 @@ app.post("/api/auth/signup", async (req, res) => {
 
     const existingUser = await userModel.findOne({
       email: normalizedEmail,
-    })
+    });
 
     if (existingUser) {
       return res.status(409).json({
@@ -248,16 +326,18 @@ app.post("/api/auth/signup", async (req, res) => {
       password: hashedPassword,
     });
 
+    setAuthCookie(res, user._id);
+
     return res.status(201).json({
       message: "Account created successfully!",
-      user:{
+      user: {
         id: user._id,
-        name: user._name,
-        email: user._email,
+        name: user.name,
+        email: user.email,
       },
     });
-  }catch(error){
-    if(error.code === 11000){
+  } catch (error) {
+    if (error.code === 11000) {
       return res.status(409).json({
         message: "An account with this email already exists.",
       });
@@ -269,6 +349,72 @@ app.post("/api/auth/signup", async (req, res) => {
     });
   }
 });
+
+app.get("/api/auth/me", authenticateUser, async (req, res) => {
+  try {
+    const user = await userModel.findById(req.userId)
+      .select("_id name email");
+
+    if (!user) {
+      return res.status(401).json({
+        message: "User not found."
+      });
+    }
+
+    res.json({ user });
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Unable to verify user."
+    });
+  }
+});
+
+app.get("/allHoldings", authenticateUser, async (req, res) => {
+  try {
+    const allHoldings = await HoldingsModel.find({
+      userId: req.userId
+    });
+
+    res.json(allHoldings);
+
+  } catch (error) {
+    res.status(500).json({
+      message: "Unable to fetch holdings."
+    });
+  }
+});
+
+app.get("/allPositions", authenticateUser, async (req, res) => {
+  try {
+    const allPositions = await PositionsModel.find({
+      userId: req.userId
+    });
+
+    res.json(allPositions);
+  } catch (error) {
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
+app.post("/newOrder", authenticateUser, async (req, res) => {
+  const newOrder = new OrdersModel({
+    name: req.body.name,
+    qty: req.body.qty,
+    price: req.body.price,
+    mode: req.body.mode,
+    userId: req.userId
+  });
+
+  await newOrder.save();
+
+  res.json({
+    message: "Order saved!"
+  });
+});
+
+
+
 
 async function startServer() {
   try {
